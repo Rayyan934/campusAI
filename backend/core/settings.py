@@ -91,6 +91,10 @@ CORS_ALLOWED_ORIGINS = os.getenv(
     "CORS_ALLOWED_ORIGINS", "http://localhost:3000"
 ).split(",")
 
+AI_ENGINE_URL = os.getenv("AI_ENGINE_URL", "http://localhost:8001").rstrip("/")
+AI_ENGINE_API_KEY = os.getenv("AI_ENGINE_API_KEY", "")
+AI_ENGINE_TIMEOUT_SECONDS = int(os.getenv("AI_ENGINE_TIMEOUT_SECONDS", "180"))
+
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "Asia/Kolkata"
 USE_I18N = True

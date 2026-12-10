@@ -1,5 +1,5 @@
 from langgraph.prebuilt import create_react_agent
-from llm.gemini import get_llm
+from llm.ollama import get_llm
 from tools.rag_tool import create_rag_tool
 from prompts.student_prompt import STUDENT_PROMPT
 

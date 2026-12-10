@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 
+const BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000";
+
 interface Message {
   role: "user" | "assistant";
   content: string;
@@ -28,6 +30,11 @@ export default function ChatPage() {
   async function sendMessage(e: React.FormEvent) {
     e.preventDefault();
     if (!input.trim()) return;
+    const accessToken = localStorage.getItem("access");
+    if (!accessToken) {
+      router.push("/");
+      return;
+    }
 
     const userMessage = input.trim();
     setInput("");
@@ -35,24 +42,26 @@ export default function ChatPage() {
     setLoading(true);
 
     try {
-      const res = await fetch(
-        `${process.env.NEXT_PUBLIC_AI_ENGINE_URL}/chat`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            school_id: 1,
-            user_id: 1,
-            role: "student",
-            message: userMessage,
-          }),
-        }
-      );
+      const res = await fetch(`${BACKEND}/api/ai/chat/`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ message: userMessage }),
+      });
 
       const data = await res.json();
+      if (!res.ok) {
+        setMessages((prev) => [
+          ...prev,
+          { role: "assistant", content: data.error || data.detail || "Could not get a response." },
+        ]);
+        return;
+      }
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: data.reply },
+        { role: "assistant", content: data.reply || data.detail || data.error },
       ]);
     } catch {
       setMessages((prev) => [

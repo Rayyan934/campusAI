@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 
-const AI_ENGINE = process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+const BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000";
 
 interface Message {
   role: "user" | "assistant";
@@ -11,12 +11,11 @@ interface Message {
 }
 
 interface Props {
-  role: string;
   label: string;
   placeholder: string;
 }
 
-export default function ChatUI({ role, label, placeholder }: Props) {
+export default function ChatUI({ label, placeholder }: Props) {
   const router = useRouter();
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -41,6 +40,11 @@ export default function ChatUI({ role, label, placeholder }: Props) {
   async function sendMessage(e: React.FormEvent) {
     e.preventDefault();
     if (!input.trim() || !user) return;
+    const accessToken = localStorage.getItem("access");
+    if (!accessToken) {
+      router.push("/");
+      return;
+    }
 
     const userMessage = input.trim();
     setInput("");
@@ -48,18 +52,23 @@ export default function ChatUI({ role, label, placeholder }: Props) {
     setLoading(true);
 
     try {
-      const res = await fetch(`${AI_ENGINE}/chat`, {
+      const res = await fetch(`${BACKEND}/api/ai/chat/`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          school_id: user.school_id,
-          user_id: 1,
-          role,
-          message: userMessage,
-        }),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ message: userMessage }),
       });
 
       const data = await res.json();
+      if (!res.ok) {
+        setMessages((prev) => [
+          ...prev,
+          { role: "assistant", content: data.error || data.detail || "Could not get a response." },
+        ]);
+        return;
+      }
       setMessages((prev) => [
         ...prev,
         { role: "assistant", content: data.reply || data.detail },

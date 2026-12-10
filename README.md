@@ -28,7 +28,15 @@ cp ai_engine/.env.example ai_engine/.env
 cp frontend/.env.example frontend/.env.local
 ```
 
-Open `ai_engine/.env` and set `GOOGLE_API_KEY` to a [Google AI Studio API key](https://aistudio.google.com/apikey) to use AI chat. The backend and frontend work locally with the example values. The email settings in `backend/.env` are only needed to send OTP emails; configure a Resend API key and verified sender if you want that feature to deliver email.
+Install [Ollama](https://ollama.com/download), then download the default local model:
+
+```bash
+ollama pull qwen2.5:3b
+```
+
+Set `AI_ENGINE_API_KEY` in `backend/.env` and `ai_engine/.env` to the same random secret before starting the services. Do not use the example placeholder in a deployed environment. The frontend sends chat requests to Django with its JWT; Django verifies the student and forwards trusted user and school details to the AI Engine using this private key.
+
+The AI Engine connects to Ollama at `http://localhost:11434` when run directly. With Docker Compose, it connects to Ollama running on your computer. The email settings in `backend/.env` are only needed to send OTP emails; configure a Resend API key and verified sender if you want that feature to deliver email.
 
 Build and start the services:
 
@@ -54,7 +62,7 @@ Stop the services with `docker compose down`. To start them again later, use `do
 
 ## Local setup without Docker
 
-Install Python 3.12 or later, [`uv`](https://docs.astral.sh/uv/getting-started/installation/), and Node.js 20 or later. From the project root, create the same three environment files using the `cp` commands above, then set the AI key if you want to use chat. Open three terminal windows, each starting in the project root.
+Install Python 3.12 or later, [`uv`](https://docs.astral.sh/uv/getting-started/installation/), and Node.js 20 or later. From the project root, create the same three environment files using the `cp` commands above, then set the same `AI_ENGINE_API_KEY` value in `backend/.env` and `ai_engine/.env`. Open three terminal windows, each starting in the project root.
 
 **Terminal 1 — Django backend**
 
@@ -82,13 +90,13 @@ npm ci
 npm run dev
 ```
 
-The frontend expects the backend at `http://localhost:8000` and AI Engine at `http://localhost:8001`; those defaults are in `frontend/.env.local`. Restart the frontend after changing its environment file.
+The frontend expects Django at `http://localhost:8000`; that default is in `frontend/.env.local`. Django connects to the AI Engine at `http://localhost:8001` for local development. Restart the frontend after changing its environment file.
 
 ## Troubleshooting
 
 - **The browser shows an empty or unavailable service:** confirm Docker is running and all three services started with `docker compose ps`; see service logs with `docker compose logs -f backend`, `docker compose logs -f ai_engine`, or `docker compose logs -f frontend`.
 - **Admin or API reports missing database tables:** run `docker compose exec backend uv run python manage.py migrate` (Docker), or `cd backend && uv run python manage.py migrate` (local).
-- **AI chat returns an error or no agent/documents:** set a valid `GOOGLE_API_KEY` in `ai_engine/.env`, restart the service, and confirm the requested school's documents exist under `ai_engine/data/<school_id>/`.
+- **AI chat returns an error or no agent/documents:** confirm Ollama is running, the model in `ai_engine/.env` is downloaded with `ollama pull`, and the requested school's documents exist under `ai_engine/data/<school_id>/`.
 - **A port is already in use:** stop the other process using port 3000, 8000, or 8001, or adjust the port mapping in `docker-compose.yml`.
 
 ## API overview
@@ -103,25 +111,21 @@ The frontend expects the backend at `http://localhost:8000` and AI Engine at `ht
 | `GET`, `PUT` | `/api/schools/{id}/` | View or update a school |
 | `GET`, `POST` | `/api/users/` | List or add users (admin access) |
 
-### Chat (AI Engine)
+### Student chat
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/health` | Health check |
-| `POST` | `/chat` | Send a message to a role agent |
+| `POST` | `/api/ai/chat/` | Send a message with a JWT; Django derives the student and school from the authenticated user |
 
-Example request body:
+Example request body (send the JWT in the `Authorization: Bearer <access-token>` header):
 
 ```json
 {
-  "school_id": 1,
-  "user_id": 42,
-  "role": "student",
   "message": "Explain the summary of The Portrait of a Lady"
 }
 ```
 
-The current AI Engine has a student agent. It needs school documents in `ai_engine/data/<school_id>/` and a Google API key; other roles are not yet implemented in the AI Engine.
+The AI Engine's internal `POST /chat` endpoint requires the shared service key and should only be called by Django. The current AI Engine has a student agent. It needs school documents in `ai_engine/data/<school_id>/`; other roles are not yet implemented in the AI Engine.
 
 ## User roles
 

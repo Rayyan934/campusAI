@@ -6,6 +6,8 @@ services:
       - "8000:8000"
     env_file:
       - ./backend/.env
+    environment:
+      - AI_ENGINE_URL=http://ai_engine:8001
     volumes:
       - ./backend:/app
 
@@ -15,6 +17,10 @@ services:
       - "8001:8001"
     env_file:
       - ./ai_engine/.env
+    environment:
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./ai_engine:/app
 
@@ -24,7 +30,6 @@ services:
       - "3000:3000"
     environment:
       - NEXT_PUBLIC_BACKEND_URL=http://localhost:8000
-      - NEXT_PUBLIC_AI_ENGINE_URL=http://localhost:8001
     volumes:
       - ./frontend:/app
       - /app/node_modules

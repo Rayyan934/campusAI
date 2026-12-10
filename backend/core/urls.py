@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.urls import path, include
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from ai_proxy.views import chat
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -9,4 +10,5 @@ urlpatterns = [
     path("api/schools/", include("schools.urls")),
     path("api/users/", include("users.urls")),
     path("api/auth/", include("authentication.urls")),
+    path("api/ai/chat/", chat, name="ai_chat"),
 ]
