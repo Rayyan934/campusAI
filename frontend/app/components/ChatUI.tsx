@@ -13,9 +13,10 @@ interface Message {
 interface Props {
   label: string;
   placeholder: string;
+  links?: { label: string; href: string }[];
 }
 
-export default function ChatUI({ label, placeholder }: Props) {
+export default function ChatUI({ label, placeholder, links = [] }: Props) {
   const router = useRouter();
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -92,7 +93,12 @@ export default function ChatUI({ label, placeholder }: Props) {
     <div className="chat-container">
       <div className="chat-header">
         <h2>{user?.ai_name || "CampusAI"} — {label}</h2>
-        <button onClick={logout}>Logout</button>
+        <div style={{ display: "flex", gap: 8 }}>
+          {links.map((link) => (
+            <button key={link.href} onClick={() => router.push(link.href)}>{link.label}</button>
+          ))}
+          <button onClick={logout}>Logout</button>
+        </div>
       </div>
 
       <div className="messages">

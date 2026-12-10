@@ -11,4 +11,5 @@ urlpatterns = [
     path("api/users/", include("users.urls")),
     path("api/auth/", include("authentication.urls")),
     path("api/ai/chat/", chat, name="ai_chat"),
+    path("api/documents/", include("documents.urls")),
 ]

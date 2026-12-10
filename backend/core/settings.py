@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     "schools",
     "users",
     "authentication",
+    "documents",
 ]
 
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
@@ -94,6 +95,11 @@ CORS_ALLOWED_ORIGINS = os.getenv(
 AI_ENGINE_URL = os.getenv("AI_ENGINE_URL", "http://localhost:8001").rstrip("/")
 AI_ENGINE_API_KEY = os.getenv("AI_ENGINE_API_KEY", "")
 AI_ENGINE_TIMEOUT_SECONDS = int(os.getenv("AI_ENGINE_TIMEOUT_SECONDS", "180"))
+
+# School PDFs are stored here, one folder per school: RAG_DATA_DIR/<school_id>/
+# Defaults to the AI Engine's data folder when both run from this repository.
+RAG_DATA_DIR = Path(os.getenv("RAG_DATA_DIR", BASE_DIR.parent / "ai_engine" / "data"))
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
 
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "Asia/Kolkata"

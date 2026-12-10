@@ -97,9 +97,14 @@ export default function AdminDashboard() {
       {/* Header */}
       <div style={{ background: "#4f46e5", color: "#fff", padding: "16px 32px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <h2 style={{ fontSize: 18, fontWeight: 700 }}>CampusAI — Admin Panel</h2>
-        <button onClick={logout} style={{ background: "rgba(255,255,255,0.2)", border: "none", color: "#fff", padding: "6px 14px", borderRadius: 6, cursor: "pointer" }}>
-          Logout
-        </button>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button onClick={() => router.push("/dashboard/documents")} style={{ background: "rgba(255,255,255,0.2)", border: "none", color: "#fff", padding: "6px 14px", borderRadius: 6, cursor: "pointer" }}>
+            📄 Documents
+          </button>
+          <button onClick={logout} style={{ background: "rgba(255,255,255,0.2)", border: "none", color: "#fff", padding: "6px 14px", borderRadius: 6, cursor: "pointer" }}>
+            Logout
+          </button>
+        </div>
       </div>
 
       {/* Tabs */}

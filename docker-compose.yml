@@ -8,8 +8,10 @@ services:
       - ./backend/.env
     environment:
       - AI_ENGINE_URL=http://ai_engine:8001
+      - RAG_DATA_DIR=/ai_engine_data
     volumes:
       - ./backend:/app
+      - ./ai_engine/data:/ai_engine_data
 
   ai_engine:
     build: ./ai_engine
