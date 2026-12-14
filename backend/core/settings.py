@@ -101,6 +101,15 @@ AI_ENGINE_TIMEOUT_SECONDS = int(os.getenv("AI_ENGINE_TIMEOUT_SECONDS", "180"))
 RAG_DATA_DIR = Path(os.getenv("RAG_DATA_DIR", BASE_DIR.parent / "ai_engine" / "data"))
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
 
+# MinIO / S3 object storage
+# Endpoint is host:port without http:// (inside Docker: minio:9000; local: localhost:9000).
+MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "localhost:9000")
+MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "")
+MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "")
+MINIO_SECURE = os.getenv("MINIO_SECURE", "False") == "True"
+MINIO_REGION = os.getenv("MINIO_REGION", "us-east-1")
+MINIO_BUCKET = os.getenv("MINIO_BUCKET", "campusai-documents")
+
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "Asia/Kolkata"
 USE_I18N = True
