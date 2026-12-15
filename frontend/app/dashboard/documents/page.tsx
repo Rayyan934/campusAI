@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import UploadDocumentForm, { type UploadFormValues } from "./UploadDocumentForm";
 
 const BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000";
 const ALLOWED_ROLES = ["principal", "office", "company_admin"];
@@ -29,18 +30,52 @@ interface DocumentFile {
   modified_at: string;
 }
 
-interface UploadResult {
-  name: string;
-  ok: boolean;
-  error?: string;
-}
-
 interface IndexStatus {
   state: "idle" | "running" | "done" | "failed";
   chunks?: number;
   has_documents?: boolean;
   error?: string;
   finished_at?: string;
+}
+
+interface UploadTicket {
+  document_id: string;
+  status: string;
+  upload_url: string;
+  upload_method: string;
+  upload_headers: Record<string, string>;
+  expires_in: number;
+}
+
+// sha256 of the file in the browser, so Django can reject duplicates before the upload.
+// crypto.subtle only exists on secure pages (https or localhost); skip it otherwise.
+async function sha256Hex(file: File): Promise<string> {
+  if (!globalThis.crypto?.subtle) return "";
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// PUT the file to the presigned MinIO URL. XMLHttpRequest (not fetch) so we get progress.
+// No Authorization header: the signed URL itself grants permission.
+function putToStorage(
+  ticket: UploadTicket,
+  file: File,
+  onProgress: (percent: number) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(ticket.upload_method || "PUT", ticket.upload_url);
+    Object.entries(ticket.upload_headers || {}).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onload = () =>
+      xhr.status >= 200 && xhr.status < 300
+        ? resolve()
+        : reject(new Error(`Storage returned HTTP ${xhr.status}.`));
+    xhr.onerror = () => reject(new Error("Could not reach file storage (MinIO)."));
+    xhr.send(file);
+  });
 }
 
 function formatSize(bytes: number) {
@@ -67,14 +102,12 @@ const primaryButton: React.CSSProperties = {
 
 export default function DocumentsDashboard() {
   const router = useRouter();
-  const fileInput = useRef<HTMLInputElement>(null);
   const [user, setUser] = useState<StoredUser | null>(null);
   const [schools, setSchools] = useState<School[]>([]);
   const [schoolId, setSchoolId] = useState<string>("");
   const [documents, setDocuments] = useState<DocumentFile[]>([]);
-  const [selected, setSelected] = useState<File[]>([]);
-  const [uploading, setUploading] = useState(false);
-  const [results, setResults] = useState<UploadResult[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -122,7 +155,7 @@ export default function DocumentsDashboard() {
 
   useEffect(() => {
     if (!ready) return;
-    setResults([]); setMessage(""); setError("");
+    setMessage(""); setError("");
     loadDocuments();
     loadIndexStatus();
   }, [ready, loadDocuments, loadIndexStatus]);
@@ -134,28 +167,64 @@ export default function DocumentsDashboard() {
     return () => clearInterval(timer);
   }, [indexStatus?.state, loadIndexStatus]);
 
-  async function handleUpload(e: React.FormEvent) {
-    e.preventDefault();
-    if (selected.length === 0) return;
-    setUploading(true); setResults([]); setMessage(""); setError("");
-
-    const form = new FormData();
-    selected.forEach((file) => form.append("files", file));
-    if (isCompanyAdmin) form.append("school_id", schoolId);
+  // Called by <UploadDocumentForm> with validated values. Two steps:
+  //   1. POST /api/documents/  (file details + metadata, JSON) -> Django saves a
+  //      Document (status "pending_upload") and returns a presigned upload URL.
+  //   2. PUT the PDF straight to MinIO with that URL.
+  // Returns true to clear the form, false to keep what the admin entered.
+  async function handleSubmit(values: UploadFormValues): Promise<boolean> {
+    setSubmitting(true); setMessage(""); setError(""); setUploadProgress(null);
 
     try {
-      const res = await fetch(`${BACKEND}/api/documents/`, { method: "POST", headers: authHeader(), body: form });
-      const data = await res.json();
-      if (data.results) setResults(data.results);
-      if (data.documents) setDocuments(data.documents);
-      if (data.uploaded) setMessage(`${data.uploaded} file(s) uploaded. Click "Rebuild AI index" so the AI can use them.`);
-      else if (!data.results) setError(data.error || data.detail || "Upload failed.");
-      setSelected([]);
-      if (fileInput.current) fileInput.current.value = "";
+      // Step 1: ask Django for an upload URL.
+      const sha256 = await sha256Hex(values.file);
+      const res = await fetch(`${BACKEND}/api/documents/`, {
+        method: "POST",
+        headers: { ...authHeader(), "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(isCompanyAdmin ? { school_id: Number(schoolId) } : {}),
+          file_name: values.file.name,
+          file_size: values.file.size,
+          content_type: values.file.type || "application/pdf",
+          sha256,
+          title: values.title,
+          doc_type: values.doc_type,
+          audience: values.audience,
+          class_level: values.class_level,
+          subject: values.subject,
+          chapter: values.chapter,
+          board: values.board,
+          language: values.language,
+          academic_year: values.academic_year,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || data.detail || `Upload failed (HTTP ${res.status}).`);
+        return false;
+      }
+
+      // Step 2: send the PDF directly to MinIO.
+      setUploadProgress(0);
+      try {
+        await putToStorage(data as UploadTicket, values.file, setUploadProgress);
+      } catch (e) {
+        setError(
+          `The document was registered but the file could not be uploaded: ${
+            e instanceof Error ? e.message : "unknown error"
+          } Please try again.`,
+        );
+        return false;
+      }
+
+      setMessage(`"${values.title}" uploaded successfully.`);
+      return true;
     } catch {
-      setError("Could not connect to server.");
+      setError("Could not connect to the server. Check that the backend is running.");
+      return false;
     } finally {
-      setUploading(false);
+      setSubmitting(false);
+      setUploadProgress(null);
     }
   }
 
@@ -225,32 +294,24 @@ export default function DocumentsDashboard() {
 
         {message && <p style={{ color: "#16a34a", marginBottom: 16, fontWeight: 500 }}>{message}</p>}
         {error && <p style={{ color: "#ef4444", marginBottom: 16 }}>{error}</p>}
+        {uploadProgress !== null && (
+          <div style={{ marginBottom: 16 }}>
+            <p style={{ fontSize: 13, color: "#4f46e5", marginBottom: 6 }}>Uploading to storage… {uploadProgress}%</p>
+            <div style={{ height: 6, background: "#e4e4e7", borderRadius: 3 }}>
+              <div style={{ width: `${uploadProgress}%`, height: 6, background: "#4f46e5", borderRadius: 3, transition: "width 0.2s" }} />
+            </div>
+          </div>
+        )}
 
         {ready && (
           <>
             {/* Upload */}
             <div style={card}>
-              <h3 style={{ fontWeight: 600, marginBottom: 6 }}>Upload PDFs</h3>
-              <p style={{ fontSize: 13, color: "#71717a", marginBottom: 16 }}>
-                Textbooks, notes, question papers. PDF only, up to 50 MB each.
+              <h3 style={{ fontWeight: 600, marginBottom: 6 }}>Upload a document</h3>
+              <p style={{ fontSize: 13, color: "#71717a", marginBottom: 20 }}>
+                Fields marked <span style={{ color: "#ef4444" }}>*</span> are required.
               </p>
-              <form onSubmit={handleUpload} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-                <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple
-                  onChange={(e) => setSelected(Array.from(e.target.files || []))} />
-                <button type="submit" disabled={uploading || selected.length === 0}
-                  style={{ ...primaryButton, opacity: uploading || selected.length === 0 ? 0.5 : 1 }}>
-                  {uploading ? "Uploading..." : `Upload${selected.length ? ` (${selected.length})` : ""}`}
-                </button>
-              </form>
-              {results.length > 0 && (
-                <ul style={{ marginTop: 14, fontSize: 13, listStyle: "none", padding: 0 }}>
-                  {results.map((r) => (
-                    <li key={r.name} style={{ color: r.ok ? "#16a34a" : "#ef4444", marginBottom: 4 }}>
-                      {r.ok ? "✓" : "✗"} {r.name}{r.error ? ` — ${r.error}` : ""}
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <UploadDocumentForm onSubmit={handleSubmit} submitting={submitting} />
             </div>
 
             {/* AI index */}

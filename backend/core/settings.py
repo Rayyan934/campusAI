@@ -113,6 +113,12 @@ MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "")
 MINIO_SECURE = os.getenv("MINIO_SECURE", "False") == "True"
 MINIO_REGION = os.getenv("MINIO_REGION", "us-east-1")
 MINIO_BUCKET = os.getenv("MINIO_BUCKET", "campusai-documents")
+# Address the *browser* uses to reach MinIO; presigned URLs are signed for it.
+# Inside Docker, Django uses minio:9000, but the browser can only reach localhost:9000.
+MINIO_PUBLIC_ENDPOINT = os.getenv("MINIO_PUBLIC_ENDPOINT", MINIO_ENDPOINT)
+MINIO_PUBLIC_SECURE = os.getenv("MINIO_PUBLIC_SECURE", os.getenv("MINIO_SECURE", "False")) == "True"
+# How long a presigned upload URL stays valid (seconds).
+MINIO_UPLOAD_URL_EXPIRY_SECONDS = int(os.getenv("MINIO_UPLOAD_URL_EXPIRY_SECONDS", "600"))
 
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "Asia/Kolkata"

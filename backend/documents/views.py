@@ -1,20 +1,24 @@
 """School document uploads.
 
-Uploaded PDFs are stored in MinIO at schools/<school_id>/documents/<uuid>/v1.pdf.
+Upload flow (presigned):
+1. POST /api/documents/ with the file's details and metadata. Django checks the
+   user may upload and the file is a PDF, saves a Document (status
+   "pending_upload") and returns a presigned URL.
+2. The browser PUTs the PDF directly to MinIO with that URL, at
+   schools/<school_id>/documents/<document_id>/v1.pdf.
 Listing, deleting and the AI index still use the files on disk in
 RAG_DATA_DIR/<school_id>/.
 """
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from django.conf import settings
-from django.utils.text import get_valid_filename
+from django.db import IntegrityError
 from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -22,6 +26,9 @@ from minio.error import MinioException, S3Error
 from urllib3.exceptions import HTTPError as MinioConnectionError
 
 from schools.models import School
+
+from .models import Document
+from .serializers import DocumentUploadRequestSerializer
 
 SCHOOL_ADMIN_ROLES = {"principal", "office"}
 ALLOWED_ROLES = SCHOOL_ADMIN_ROLES | {"company_admin"}
@@ -85,19 +92,6 @@ def _list_pdfs(school_id: int):
     return files
 
 
-def _validate_pdf(upload) -> str | None:
-    """Return an error message, or None if the file is acceptable."""
-    if not upload.name.lower().endswith(".pdf"):
-        return "Only PDF files are allowed."
-    if upload.size > settings.MAX_UPLOAD_MB * 1024 * 1024:
-        return f"File is larger than {settings.MAX_UPLOAD_MB} MB."
-    header = upload.read(5)
-    upload.seek(0)
-    if header != b"%PDF-":
-        return "File is not a valid PDF."
-    return None
-
-
 def create_minio_client():
     """Create a MinIO client using the configured settings."""
     from minio import Minio
@@ -107,6 +101,24 @@ def create_minio_client():
         access_key=settings.MINIO_ACCESS_KEY,
         secret_key=settings.MINIO_SECRET_KEY,
         secure=settings.MINIO_SECURE,
+        region=settings.MINIO_REGION,
+    )
+
+
+def create_minio_presign_client():
+    """MinIO client used only to sign URLs for the browser.
+
+    Signing happens locally (no network call, because region is set), so this
+    client may point at an address Django itself cannot reach, like localhost:9000
+    from inside Docker.
+    """
+    from minio import Minio
+
+    return Minio(
+        endpoint=settings.MINIO_PUBLIC_ENDPOINT,
+        access_key=settings.MINIO_ACCESS_KEY,
+        secret_key=settings.MINIO_SECRET_KEY,
+        secure=settings.MINIO_PUBLIC_SECURE,
         region=settings.MINIO_REGION,
     )
 
@@ -128,26 +140,6 @@ def build_object_name(school_id: int, document_id, version: int = 1) -> str:
     return f"schools/{school_id}/documents/{document_id}/v{version}.pdf"
 
 
-def upload_pdf_to_minio(client, upload, school_id: int, safe_name: str, user_id: int) -> str:
-    """Upload one PDF to MinIO and return its object name."""
-    object_name = build_object_name(school_id, uuid.uuid4())
-    upload.seek(0)
-    client.put_object(
-        settings.MINIO_BUCKET,
-        object_name,
-        data=upload,
-        length=upload.size,
-        content_type="application/pdf",
-        metadata={
-            # quote() keeps non-English file names safe in metadata
-            "original-name": quote(safe_name),
-            "school-id": str(school_id),
-            "uploaded-by": str(user_id),
-        },
-    )
-    return object_name
-
-
 @api_view(["GET", "POST"])
 def documents(request):
     school_id, error = _resolve_school_id(request)
@@ -157,54 +149,93 @@ def documents(request):
     if request.method == "GET":
         return Response({"school_id": school_id, "documents": _list_pdfs(school_id)})
 
-    uploads = request.FILES.getlist("files")
-    if not uploads:
+    # 1. Is this a PDF, and is the metadata valid? (The file itself is not sent here.)
+    serializer = DocumentUploadRequestSerializer(data=request.data)
+    if not serializer.is_valid():
+        errors = serializer.errors
+        first_error = next(iter(errors.values()))[0]
         return Response(
-            {"error": "Choose at least one PDF to upload."},
+            {"error": str(first_error), "errors": errors},
             status=status.HTTP_400_BAD_REQUEST,
         )
+    data = serializer.validated_data
 
+    # 2. Is this admin allowed to upload for this school? (Role and school were
+    #    checked by _resolve_school_id; the school must also be active.)
+    if not School.objects.filter(id=school_id, is_active=True).exists():
+        return Response(
+            {"error": "This school is not active, so documents cannot be uploaded."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    # 3. Catch duplicates early when the browser sent the file's sha256.
+    if data["sha256"]:
+        existing = Document.objects.filter(
+            school_id=school_id, sha256=data["sha256"], deleted_at__isnull=True
+        ).first()
+        if existing:
+            return Response(
+                {"error": f'This PDF was already uploaded as "{existing.title}".'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+    # 4. Make sure the bucket exists (Django talks to MinIO for this).
     try:
-        minio_client = create_minio_client()
-        create_minio_bucket_if_not_exists(minio_client, settings.MINIO_BUCKET)
+        create_minio_bucket_if_not_exists(create_minio_client(), settings.MINIO_BUCKET)
     except (MinioException, MinioConnectionError):
         return Response(
             {"error": "File storage is unavailable. Please try again shortly."},
             status=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
 
-    results = []
-    for upload in uploads:
-        original = upload.name
-        problem = _validate_pdf(upload)
-        safe_name = get_valid_filename(Path(original).name)
-        if not problem and not safe_name.lower().endswith(".pdf"):
-            problem = "Invalid file name."
-        if problem:
-            results.append({"name": original, "ok": False, "error": problem})
-            continue
+    # 5. Save the file's info (not the file) as a Document waiting for its upload.
+    document_id = uuid.uuid4()
+    object_name = build_object_name(school_id, document_id)
+    try:
+        document = Document.objects.create(
+            id=document_id,
+            school_id=school_id,
+            title=data["title"],
+            doc_type=data["doc_type"],
+            audience=data["audience"],
+            class_level=data.get("class_level"),
+            subject=data["subject"],
+            chapter=data["chapter"],
+            board=data["board"],
+            language=data["language"],
+            academic_year=data["academic_year"],
+            storage_key=object_name,
+            original_name=data["file_name"],
+            file_size=data["file_size"],
+            sha256=data["sha256"],
+            status=Document.Status.PENDING_UPLOAD,
+            uploaded_by=request.user,
+        )
+    except IntegrityError:
+        # Same file registered at the same moment by another request.
+        return Response(
+            {"error": "This PDF was already uploaded."},
+            status=status.HTTP_409_CONFLICT,
+        )
 
-        try:
-            object_name = upload_pdf_to_minio(
-                minio_client, upload, school_id, safe_name, request.user.id
-            )
-        except (MinioException, MinioConnectionError):
-            results.append(
-                {"name": original, "ok": False, "error": "Could not save the file to storage."}
-            )
-            continue
+    # 6. Presigned URL the browser uses to PUT the PDF straight into MinIO.
+    expires_in = settings.MINIO_UPLOAD_URL_EXPIRY_SECONDS
+    upload_url = create_minio_presign_client().presigned_put_object(
+        settings.MINIO_BUCKET,
+        object_name,
+        expires=timedelta(seconds=expires_in),
+    )
 
-        results.append({"name": safe_name, "ok": True, "object_name": object_name})
-
-    uploaded = sum(1 for r in results if r["ok"])
     return Response(
         {
-            "school_id": school_id,
-            "uploaded": uploaded,
-            "results": results,
-            "documents": _list_pdfs(school_id),
+            "document_id": str(document.id),
+            "status": document.status,
+            "upload_url": upload_url,
+            "upload_method": "PUT",
+            "upload_headers": {"Content-Type": "application/pdf"},
+            "expires_in": expires_in,
         },
-        status=status.HTTP_201_CREATED if uploaded else status.HTTP_400_BAD_REQUEST,
+        status=status.HTTP_201_CREATED,
     )
 
 
